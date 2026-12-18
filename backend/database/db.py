@@ -1,0 +1,94 @@
+"""SQLite storage for repositories and their files."""
+
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+
+from backend.ingestion.scanner import FileInfo
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS repositories (
+    id TEXT PRIMARY KEY,
+    source_type TEXT NOT NULL,
+    source_name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    files_extracted INTEGER NOT NULL,
+    files_skipped INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    language TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_files_repo ON files(repo_id);
+"""
+
+
+def connect(db_path: Path) -> sqlite3.Connection:
+    """Open the database, creating the file and tables if they do not exist yet."""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(db_path)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    connection.executescript(SCHEMA)
+    return connection
+
+
+def save_repository(
+    db_path: Path,
+    repo_id: str,
+    source_type: str,
+    source_name: str,
+    files_skipped: int,
+    files: list[FileInfo],
+) -> None:
+    created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with closing(connect(db_path)) as connection, connection:  # "with connection" saves or rolls back
+        connection.execute(
+            "INSERT INTO repositories VALUES (?, ?, ?, ?, ?, ?)",
+            (repo_id, source_type, source_name, created_at, len(files), files_skipped),
+        )
+        connection.executemany(
+            "INSERT INTO files (repo_id, path, language, size_bytes) VALUES (?, ?, ?, ?)",
+            [(repo_id, file.path, file.language, file.size_bytes) for file in files],
+        )
+
+
+def list_repositories(db_path: Path) -> list[dict]:
+    with closing(connect(db_path)) as connection:
+        rows = connection.execute(
+            "SELECT id AS repo_id, source_type, source_name, created_at, files_extracted, files_skipped "
+            "FROM repositories ORDER BY created_at DESC, rowid DESC"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_repository(db_path: Path, repo_id: str) -> dict | None:
+    with closing(connect(db_path)) as connection:
+        row = connection.execute(
+            "SELECT id AS repo_id, source_type, source_name, created_at, files_extracted, files_skipped "
+            "FROM repositories WHERE id = ?",
+            (repo_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        languages = connection.execute(
+            "SELECT language, COUNT(*) AS files, SUM(size_bytes) AS size_bytes "
+            "FROM files WHERE repo_id = ? GROUP BY language ORDER BY files DESC, language",
+            (repo_id,),
+        ).fetchall()
+    return {**dict(row), "languages": [dict(language) for language in languages]}
+
+
+def list_files(db_path: Path, repo_id: str, language: str | None = None) -> list[dict]:
+    query = "SELECT path, language, size_bytes FROM files WHERE repo_id = ?"
+    parameters: list = [repo_id]
+    if language:
+        query += " AND language = ?"
+        parameters.append(language)
+    with closing(connect(db_path)) as connection:
+        rows = connection.execute(query + " ORDER BY path", parameters).fetchall()
+    return [dict(row) for row in rows]
