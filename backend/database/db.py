@@ -5,6 +5,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+from backend.code_intelligence.models import Import, Symbol
 from backend.ingestion.scanner import FileInfo
 
 SCHEMA = """
@@ -24,6 +25,29 @@ CREATE TABLE IF NOT EXISTS files (
     size_bytes INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_files_repo ON files(repo_id);
+CREATE TABLE IF NOT EXISTS symbols (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+    file_path TEXT NOT NULL,
+    name TEXT NOT NULL,
+    qualified_name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    parent TEXT,
+    start_line INTEGER NOT NULL,
+    end_line INTEGER NOT NULL,
+    signature TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_symbols_repo ON symbols(repo_id);
+CREATE TABLE IF NOT EXISTS imports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+    file_path TEXT NOT NULL,
+    module TEXT NOT NULL,
+    name TEXT,
+    alias TEXT,
+    line INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_imports_repo ON imports(repo_id);
 """
 
 
@@ -44,6 +68,8 @@ def save_repository(
     source_name: str,
     files_skipped: int,
     files: list[FileInfo],
+    symbols: list[Symbol] = (),
+    imports: list[Import] = (),
 ) -> None:
     created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with closing(connect(db_path)) as connection, connection:  # "with connection" saves or rolls back
@@ -54,6 +80,19 @@ def save_repository(
         connection.executemany(
             "INSERT INTO files (repo_id, path, language, size_bytes) VALUES (?, ?, ?, ?)",
             [(repo_id, file.path, file.language, file.size_bytes) for file in files],
+        )
+        connection.executemany(
+            "INSERT INTO symbols (repo_id, file_path, name, qualified_name, kind, parent, "
+            "start_line, end_line, signature) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (repo_id, x.file_path, x.name, x.qualified_name, x.kind, x.parent,
+                 x.start_line, x.end_line, x.signature)
+                for x in symbols
+            ],
+        )
+        connection.executemany(
+            "INSERT INTO imports (repo_id, file_path, module, name, alias, line) VALUES (?, ?, ?, ?, ?, ?)",
+            [(repo_id, x.file_path, x.module, x.name, x.alias, x.line) for x in imports],
         )
 
 
@@ -92,3 +131,43 @@ def list_files(db_path: Path, repo_id: str, language: str | None = None) -> list
     with closing(connect(db_path)) as connection:
         rows = connection.execute(query + " ORDER BY path", parameters).fetchall()
     return [dict(row) for row in rows]
+
+
+def list_symbols(
+    db_path: Path,
+    repo_id: str,
+    kind: str | None = None,
+    file: str | None = None,
+    name: str | None = None,
+    limit: int = 500,
+) -> list[dict]:
+    query = (
+        "SELECT file_path, name, qualified_name, kind, parent, start_line, end_line, signature "
+        "FROM symbols WHERE repo_id = ?"
+    )
+    parameters: list = [repo_id]
+    if kind:
+        query += " AND kind = ?"
+        parameters.append(kind)
+    if file:
+        query += " AND file_path = ?"
+        parameters.append(file)
+    if name:  # instr() finds the text anywhere in the name, ignoring capital letters
+        query += " AND instr(lower(qualified_name), lower(?)) > 0"
+        parameters.append(name)
+    query += " ORDER BY file_path, start_line, qualified_name LIMIT ?"
+    parameters.append(limit)
+    with closing(connect(db_path)) as connection:
+        return [dict(row) for row in connection.execute(query, parameters).fetchall()]
+
+
+def list_imports(db_path: Path, repo_id: str, file: str | None = None, limit: int = 500) -> list[dict]:
+    query = "SELECT file_path, module, name, alias, line FROM imports WHERE repo_id = ?"
+    parameters: list = [repo_id]
+    if file:
+        query += " AND file_path = ?"
+        parameters.append(file)
+    query += " ORDER BY file_path, line, module, name LIMIT ?"
+    parameters.append(limit)
+    with closing(connect(db_path)) as connection:
+        return [dict(row) for row in connection.execute(query, parameters).fetchall()]

@@ -4,9 +4,10 @@ import shutil
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 
+from backend.code_intelligence.indexer import index_repository
 from backend.database import db
 from backend.ingestion.github import (
     GitHubError,
@@ -14,7 +15,7 @@ from backend.ingestion.github import (
     parse_github_url,
     validate_branch,
 )
-from backend.ingestion.scanner import scan_repository
+from backend.ingestion.scanner import find_repo_root, scan_repository
 from backend.ingestion.zip_extractor import UnsafeZipError, extract_zip
 
 router = APIRouter(prefix="/repositories", tags=["repositories"])
@@ -49,7 +50,10 @@ def _extract_repository(saved_zip: Path, repo_id: str, source_type: str, source_
 
     try:
         files = scan_repository(repo_dir)
-        db.save_repository(_db_path(), repo_id, source_type, source_name, len(skipped), files)
+        index = index_repository(find_repo_root(repo_dir), files)
+        db.save_repository(
+            _db_path(), repo_id, source_type, source_name, len(skipped), files, index.symbols, index.imports
+        )
     except Exception:
         shutil.rmtree(repo_dir, ignore_errors=True)  # do not leave a half-recorded repository
         raise
@@ -66,6 +70,13 @@ def _extract_repository(saved_zip: Path, repo_id: str, source_type: str, source_
         "files_skipped": len(skipped),
         "skipped_reasons": reasons,
         "languages": dict(sorted(languages.items(), key=lambda item: -item[1])),
+        "code_index": {
+            "files_parsed": index.files_parsed,
+            "files_with_syntax_errors": index.files_with_syntax_errors,
+            "files_failed": index.files_failed,
+            "symbols": len(index.symbols),
+            "imports": len(index.imports),
+        },
     }
 
 
@@ -118,8 +129,35 @@ def get_repository(repo_id: str):
     return repository
 
 
-@router.get("/{repo_id}/files")
-def list_repository_files(repo_id: str, language: str | None = None):
+def _require_repository(repo_id: str) -> None:
     if db.get_repository(_db_path(), repo_id) is None:
         raise HTTPException(status_code=404, detail="Repository not found")
+
+
+@router.get("/{repo_id}/files")
+def list_repository_files(repo_id: str, language: str | None = None):
+    _require_repository(repo_id)
     return {"files": db.list_files(_db_path(), repo_id, language)}
+
+
+@router.get("/{repo_id}/symbols")
+def list_repository_symbols(
+    repo_id: str,
+    kind: str | None = None,
+    file: str | None = None,
+    name: str | None = None,
+    limit: int = Query(500, ge=1, le=5000),
+):
+    """Functions, classes and methods. kind can be function, method or class."""
+    _require_repository(repo_id)
+    return {"symbols": db.list_symbols(_db_path(), repo_id, kind, file, name, limit)}
+
+
+@router.get("/{repo_id}/imports")
+def list_repository_imports(
+    repo_id: str,
+    file: str | None = None,
+    limit: int = Query(500, ge=1, le=5000),
+):
+    _require_repository(repo_id)
+    return {"imports": db.list_imports(_db_path(), repo_id, file, limit)}
