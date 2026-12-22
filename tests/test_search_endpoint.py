@@ -35,7 +35,7 @@ PROJECT = {
 
 def test_search_finds_code_with_file_and_line(client):
     repo_id = upload(client, PROJECT)
-    body = client.get(f"/repositories/{repo_id}/search", params={"q": "where is login implemented?"}).json()
+    body = client.get(f"/repositories/{repo_id}/search", params={"q": "where is login implemented?", "mode": "keyword"}).json()
     assert body["query"] == "where is login implemented?"
     top = body["results"][0]
     assert (top["file_path"], top["name"], top["kind"]) == ("auth.py", "AuthService.login", "method")
@@ -46,12 +46,15 @@ def test_search_finds_code_with_file_and_line(client):
 def test_secrets_and_binary_files_are_not_searchable(client):
     repo_id = upload(client, PROJECT)
     for word in ["hunter2", "SECRET_KEY", "binary"]:
-        assert client.get(f"/repositories/{repo_id}/search", params={"q": word}).json()["results"] == []
+        for mode in ["keyword", "hybrid"]:
+            results = client.get(f"/repositories/{repo_id}/search", params={"q": word, "mode": mode}).json()["results"]
+            assert not any(word in result["content"] for result in results)
+        assert client.get(f"/repositories/{repo_id}/search", params={"q": word, "mode": "keyword"}).json()["results"] == []
 
 
 def test_search_validation_and_404(client):
     repo_id = upload(client, PROJECT)
     assert client.get(f"/repositories/{repo_id}/search").status_code == 422
     assert client.get(f"/repositories/{repo_id}/search", params={"q": "x", "limit": 0}).status_code == 422
-    assert client.get(f"/repositories/{repo_id}/search", params={"q": "the is a"}).json()["results"] == []
+    assert client.get(f"/repositories/{repo_id}/search", params={"q": "the is a", "mode": "keyword"}).json()["results"] == []
     assert client.get("/repositories/nope/search", params={"q": "login"}).status_code == 404

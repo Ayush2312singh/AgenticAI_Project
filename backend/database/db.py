@@ -61,6 +61,15 @@ CREATE TABLE IF NOT EXISTS chunks (
     content TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_chunks_repo ON chunks(repo_id);
+CREATE TABLE IF NOT EXISTS embedding_jobs (
+    repo_id TEXT PRIMARY KEY REFERENCES repositories(id) ON DELETE CASCADE,
+    status TEXT NOT NULL,  -- pending, running, done or failed
+    model TEXT,
+    chunks_total INTEGER NOT NULL,
+    chunks_done INTEGER NOT NULL,
+    error TEXT,
+    updated_at TEXT NOT NULL
+);
 -- Full-text search. Its rowid is the id of the matching row in "chunks".
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
     name, path, content, parts, tokenize = 'porter unicode61'
@@ -229,3 +238,64 @@ def search_chunks(db_path: Path, repo_id: str, question: str, limit: int = 10) -
     with closing(connect(db_path)) as connection:
         rows = connection.execute(query, (match, repo_id, limit)).fetchall()
     return [{**dict(row), "score": round(row["score"], 3)} for row in rows]
+
+
+def set_embedding_status(
+    db_path: Path,
+    repo_id: str,
+    status: str,
+    *,
+    model: str | None = None,
+    total: int | None = None,
+    done: int | None = None,
+    error: str | None = None,
+) -> None:
+    """Record how far embedding has got. Values you leave out keep their previous value."""
+    updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with closing(connect(db_path)) as connection, connection:
+        old = connection.execute("SELECT * FROM embedding_jobs WHERE repo_id = ?", (repo_id,)).fetchone()
+        connection.execute(
+            "INSERT OR REPLACE INTO embedding_jobs VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                repo_id,
+                status,
+                model if model is not None else (old["model"] if old else None),
+                total if total is not None else (old["chunks_total"] if old else 0),
+                done if done is not None else (old["chunks_done"] if old else 0),
+                error,
+                updated_at,
+            ),
+        )
+
+
+def get_embedding_status(db_path: Path, repo_id: str) -> dict | None:
+    with closing(connect(db_path)) as connection:
+        row = connection.execute(
+            "SELECT status, model, chunks_total, chunks_done, error, updated_at FROM embedding_jobs WHERE repo_id = ?",
+            (repo_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def list_chunks_after(db_path: Path, repo_id: str, after_id: int, limit: int) -> list[dict]:
+    """The next chunks of a repository after the given chunk id, in id order."""
+    with closing(connect(db_path)) as connection:
+        rows = connection.execute(
+            "SELECT id AS chunk_id, file_path, kind, name, content FROM chunks "
+            "WHERE repo_id = ? AND id > ? ORDER BY id LIMIT ?",
+            (repo_id, after_id, limit),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_chunks_by_ids(db_path: Path, repo_id: str, ids: list[int]) -> dict[int, dict]:
+    if not ids:
+        return {}
+    placeholders = ", ".join("?" for _ in ids)
+    with closing(connect(db_path)) as connection:
+        rows = connection.execute(
+            "SELECT id AS chunk_id, file_path, language, kind, name, start_line, end_line, content "
+            f"FROM chunks WHERE repo_id = ? AND id IN ({placeholders})",
+            [repo_id, *ids],
+        ).fetchall()
+    return {row["chunk_id"]: dict(row) for row in rows}

@@ -5,3 +5,5 @@ httpx2==2.18.1
 python-multipart==0.0.36
 tree-sitter==0.27.0
 tree-sitter-python==0.25.0
+chromadb==1.5.9
+sentence-transformers==6.3.0
