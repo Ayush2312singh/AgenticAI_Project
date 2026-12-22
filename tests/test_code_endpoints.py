@@ -40,6 +40,7 @@ def test_upload_reports_code_index(client):
         "files_failed": 0,
         "symbols": 4,
         "imports": 2,
+        "chunks": 7,
     }
 
 

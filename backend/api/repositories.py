@@ -52,7 +52,8 @@ def _extract_repository(saved_zip: Path, repo_id: str, source_type: str, source_
         files = scan_repository(repo_dir)
         index = index_repository(find_repo_root(repo_dir), files)
         db.save_repository(
-            _db_path(), repo_id, source_type, source_name, len(skipped), files, index.symbols, index.imports
+            _db_path(), repo_id, source_type, source_name, len(skipped), files,
+            index.symbols, index.imports, index.chunks,
         )
     except Exception:
         shutil.rmtree(repo_dir, ignore_errors=True)  # do not leave a half-recorded repository
@@ -76,6 +77,7 @@ def _extract_repository(saved_zip: Path, repo_id: str, source_type: str, source_
             "files_failed": index.files_failed,
             "symbols": len(index.symbols),
             "imports": len(index.imports),
+            "chunks": len(index.chunks),
         },
     }
 
@@ -161,3 +163,10 @@ def list_repository_imports(
 ):
     _require_repository(repo_id)
     return {"imports": db.list_imports(_db_path(), repo_id, file, limit)}
+
+
+@router.get("/{repo_id}/search")
+def search_repository(repo_id: str, q: str = Query(..., min_length=1, max_length=300), limit: int = Query(10, ge=1, le=50)):
+    """Keyword search: find the pieces of code that best match your words."""
+    _require_repository(repo_id)
+    return {"query": q, "results": db.search_chunks(_db_path(), repo_id, q, limit)}

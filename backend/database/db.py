@@ -5,8 +5,9 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-from backend.code_intelligence.models import Import, Symbol
+from backend.code_intelligence.models import Chunk, Import, Symbol
 from backend.ingestion.scanner import FileInfo
+from backend.retrieval.keyword_search import build_match_query, expand_identifiers
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS repositories (
@@ -48,6 +49,22 @@ CREATE TABLE IF NOT EXISTS imports (
     line INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_imports_repo ON imports(repo_id);
+CREATE TABLE IF NOT EXISTS chunks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+    file_path TEXT NOT NULL,
+    language TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT,
+    start_line INTEGER NOT NULL,
+    end_line INTEGER NOT NULL,
+    content TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chunks_repo ON chunks(repo_id);
+-- Full-text search. Its rowid is the id of the matching row in "chunks".
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+    name, path, content, parts, tokenize = 'porter unicode61'
+);
 """
 
 
@@ -70,6 +87,7 @@ def save_repository(
     files: list[FileInfo],
     symbols: list[Symbol] = (),
     imports: list[Import] = (),
+    chunks: list[Chunk] = (),
 ) -> None:
     created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with closing(connect(db_path)) as connection, connection:  # "with connection" saves or rolls back
@@ -94,6 +112,23 @@ def save_repository(
             "INSERT INTO imports (repo_id, file_path, module, name, alias, line) VALUES (?, ?, ?, ?, ?, ?)",
             [(repo_id, x.file_path, x.module, x.name, x.alias, x.line) for x in imports],
         )
+        for chunk in chunks:
+            cursor = connection.execute(
+                "INSERT INTO chunks (repo_id, file_path, language, kind, name, start_line, end_line, content) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (repo_id, chunk.file_path, chunk.language, chunk.kind, chunk.name,
+                 chunk.start_line, chunk.end_line, chunk.content),
+            )
+            connection.execute(
+                "INSERT INTO chunks_fts (rowid, name, path, content, parts) VALUES (?, ?, ?, ?, ?)",
+                (
+                    cursor.lastrowid,
+                    chunk.name or "",
+                    chunk.file_path,
+                    chunk.content,
+                    expand_identifiers(f"{chunk.name or ''} {chunk.file_path} {chunk.content}"),
+                ),
+            )
 
 
 def list_repositories(db_path: Path) -> list[dict]:
@@ -171,3 +206,26 @@ def list_imports(db_path: Path, repo_id: str, file: str | None = None, limit: in
     parameters.append(limit)
     with closing(connect(db_path)) as connection:
         return [dict(row) for row in connection.execute(query, parameters).fetchall()]
+
+
+def count_chunks(db_path: Path, repo_id: str) -> int:
+    with closing(connect(db_path)) as connection:
+        return connection.execute("SELECT COUNT(*) FROM chunks WHERE repo_id = ?", (repo_id,)).fetchone()[0]
+
+
+def search_chunks(db_path: Path, repo_id: str, question: str, limit: int = 10) -> list[dict]:
+    """Keyword search over the chunks of one repository, best matches first."""
+    match = build_match_query(question)
+    if match is None:
+        return []
+    weights = "5.0, 3.0, 1.0, 2.0"  # name, path, content, name parts (higher = matters more)
+    query = (
+        "SELECT c.id AS chunk_id, c.file_path, c.language, c.kind, c.name, c.start_line, c.end_line, "
+        f"c.content, -bm25(chunks_fts, {weights}) AS score "
+        "FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid "
+        "WHERE chunks_fts MATCH ? AND c.repo_id = ? "
+        f"ORDER BY bm25(chunks_fts, {weights}) LIMIT ?"
+    )
+    with closing(connect(db_path)) as connection:
+        rows = connection.execute(query, (match, repo_id, limit)).fetchall()
+    return [{**dict(row), "score": round(row["score"], 3)} for row in rows]
