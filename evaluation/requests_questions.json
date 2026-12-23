@@ -1,0 +1,216 @@
+[
+  {
+    "question": "how are redirects handled",
+    "expected": [
+      {
+        "file": "requests/sessions.py",
+        "name": "SessionRedirectMixin.resolve_redirects"
+      }
+    ]
+  },
+  {
+    "question": "how is the JSON body of a response decoded",
+    "expected": [
+      {
+        "file": "requests/models.py",
+        "name": "Response.json"
+      }
+    ]
+  },
+  {
+    "question": "how does a response check for HTTP errors",
+    "expected": [
+      {
+        "file": "requests/models.py",
+        "name": "Response.raise_for_status"
+      }
+    ]
+  },
+  {
+    "question": "how is the proxy chosen for a URL",
+    "expected": [
+      {
+        "file": "requests/utils.py",
+        "name": "select_proxy"
+      }
+    ]
+  },
+  {
+    "question": "how are cookies merged into a request",
+    "expected": [
+      {
+        "file": "requests/cookies.py",
+        "name": "merge_cookies"
+      }
+    ]
+  },
+  {
+    "question": "how does basic authentication work",
+    "expected": [
+      {
+        "file": "requests/auth.py",
+        "name": "HTTPBasicAuth"
+      }
+    ]
+  },
+  {
+    "question": "how is a request sent over the network",
+    "expected": [
+      {
+        "file": "requests/adapters.py",
+        "name": "HTTPAdapter.send"
+      },
+      {
+        "file": "requests/sessions.py",
+        "name": "Session.send"
+      }
+    ]
+  },
+  {
+    "question": "how is a request prepared before it is sent",
+    "expected": [
+      {
+        "file": "requests/sessions.py",
+        "name": "Session.prepare_request"
+      }
+    ]
+  },
+  {
+    "question": "how is the length of a request body worked out",
+    "expected": [
+      {
+        "file": "requests/utils.py",
+        "name": "super_len"
+      }
+    ]
+  },
+  {
+    "question": "how is response content streamed in chunks",
+    "expected": [
+      {
+        "file": "requests/models.py",
+        "name": "Response.iter_content"
+      }
+    ]
+  },
+  {
+    "question": "when are proxies skipped for a host",
+    "expected": [
+      {
+        "file": "requests/utils.py",
+        "name": "should_bypass_proxies"
+      }
+    ]
+  },
+  {
+    "question": "how does digest authentication work",
+    "expected": [
+      {
+        "file": "requests/auth.py",
+        "name": "HTTPDigestAuth"
+      }
+    ]
+  },
+  {
+    "question": "how is the text encoding of a JSON body detected",
+    "expected": [
+      {
+        "file": "requests/utils.py",
+        "name": "guess_json_utf"
+      }
+    ]
+  },
+  {
+    "question": "how does a session build and send a request",
+    "expected": [
+      {
+        "file": "requests/sessions.py",
+        "name": "Session.request"
+      }
+    ]
+  },
+  {
+    "question": "how do I attach a custom adapter for a URL prefix",
+    "expected": [
+      {
+        "file": "requests/sessions.py",
+        "name": "Session.mount"
+      },
+      {
+        "file": "requests/sessions.py",
+        "name": "Session.get_adapter"
+      }
+    ]
+  },
+  {
+    "question": "how is the request body encoded",
+    "expected": [
+      {
+        "file": "requests/models.py",
+        "name": "PreparedRequest.prepare_body"
+      }
+    ]
+  },
+  {
+    "question": "how are SSL certificates verified",
+    "expected": [
+      {
+        "file": "requests/adapters.py",
+        "name": "HTTPAdapter.cert_verify"
+      }
+    ]
+  },
+  {
+    "question": "where are login details read from the netrc file",
+    "expected": [
+      {
+        "file": "requests/utils.py",
+        "name": "get_netrc_auth"
+      }
+    ]
+  },
+  {
+    "question": "how are Link headers parsed",
+    "expected": [
+      {
+        "file": "requests/utils.py",
+        "name": "parse_header_links"
+      },
+      {
+        "file": "requests/models.py",
+        "name": "Response.links"
+      }
+    ]
+  },
+  {
+    "question": "how is the response encoding guessed",
+    "expected": [
+      {
+        "file": "requests/models.py",
+        "name": "Response.apparent_encoding"
+      },
+      {
+        "file": "requests/utils.py",
+        "name": "get_encoding_from_headers"
+      }
+    ]
+  },
+  {
+    "question": "how is the request URL parsed and checked",
+    "expected": [
+      {
+        "file": "requests/models.py",
+        "name": "PreparedRequest.prepare_url"
+      }
+    ]
+  },
+  {
+    "question": "how is a cookie jar turned into a dictionary",
+    "expected": [
+      {
+        "file": "requests/utils.py",
+        "name": "dict_from_cookiejar"
+      }
+    ]
+  }
+]
