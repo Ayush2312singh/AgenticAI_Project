@@ -7,10 +7,14 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Query, UploadFile
-from pydantic import BaseModel
+from typing import Annotated
+
+from pydantic import BaseModel, StringConstraints
 
 from backend.code_intelligence.indexer import index_repository
 from backend.database import db
+from backend.llm.groq_client import LLMError
+from backend.qa import answering
 from backend.ingestion.github import (
     GitHubError,
     download_github_zip,
@@ -19,21 +23,25 @@ from backend.ingestion.github import (
 )
 from backend.ingestion.scanner import find_repo_root, scan_repository
 from backend.ingestion.zip_extractor import UnsafeZipError, extract_zip
-from backend.retrieval import embedding_job, embeddings, vector_store
-from backend.retrieval.hybrid import reciprocal_rank_fusion
+from backend.retrieval import embedding_job
+from backend.retrieval.search import SemanticNotReady, search
 
 router = APIRouter(prefix="/repositories", tags=["repositories"])
 
 # Uploaded ZIPs, extracted repositories and the database live here (ignored by Git).
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB
-SEARCH_CANDIDATES = 50  # how many results each search method contributes before merging
 RUNNING_JOB_TIMEOUT = timedelta(seconds=120)  # a "running" job that has not updated for this long is stuck
 
 
 class GitHubRequest(BaseModel):
     url: str
     branch: str | None = None
+
+
+class AskRequest(BaseModel):
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
+    mode: Literal["hybrid", "keyword", "semantic"] = "hybrid"
 
 
 def _db_path() -> Path:
@@ -218,31 +226,21 @@ def search_repository(
     hybrid   = both, merged (falls back to keyword while embeddings are not ready)
     """
     _require_repository(repo_id)
-    note = None
-    semantic: list[tuple[int, float]] = []
-    if mode != "keyword":
-        status = db.get_embedding_status(_db_path(), repo_id)
-        if status and status["status"] == "done":
-            vector = embeddings.get_embedder().embed_query(q)
-            semantic = vector_store.search_vectors(_chroma_dir(), repo_id, vector, SEARCH_CANDIDATES)
-        elif mode == "semantic":
-            raise HTTPException(status_code=409, detail=f"Semantic search is not ready (embedding status: {status['status'] if status else 'none'})")
-        else:
-            note = f"Semantic search is not ready (embedding status: {status['status'] if status else 'none'}); showing keyword results"
+    try:
+        return search(_db_path(), _chroma_dir(), repo_id, q, limit, mode)
+    except SemanticNotReady as error:
+        raise HTTPException(status_code=409, detail=str(error))
 
-    keyword_rows = [] if mode == "semantic" else db.search_chunks(_db_path(), repo_id, q, SEARCH_CANDIDATES)
-    if not semantic and mode != "semantic":
-        return {"query": q, "mode_requested": mode, "mode_used": "keyword", "note": note,
-                "results": [{**row, "found_by": ["keyword"]} for row in keyword_rows[:limit]]}
 
-    keyword_ids = [row["chunk_id"] for row in keyword_rows]
-    distances = dict(semantic)
-    fused = reciprocal_rank_fusion([keyword_ids, [chunk_id for chunk_id, _ in semantic]])[:limit]
-    chunks = db.get_chunks_by_ids(_db_path(), repo_id, [chunk_id for chunk_id, _ in fused])
-    results = []
-    for chunk_id, score in fused:
-        found_by = (["keyword"] if chunk_id in keyword_ids else []) + (["semantic"] if chunk_id in distances else [])
-        results.append({**chunks[chunk_id], "score": round(score, 4), "found_by": found_by,
-                        "semantic_distance": distances.get(chunk_id)})
-    return {"query": q, "mode_requested": mode, "mode_used": "semantic" if mode == "semantic" else "hybrid",
-            "note": note, "results": results}
+@router.post("/{repo_id}/ask")
+def ask_repository(repo_id: str, request: AskRequest):
+    """Ask a question in plain English. The answer cites the code it is based on, and every
+    citation is checked against the code that was actually given to the model."""
+    _require_repository(repo_id)
+    try:
+        return answering.answer_question(_db_path(), _chroma_dir(), repo_id, request.question, request.mode)
+    except SemanticNotReady as error:
+        raise HTTPException(status_code=409, detail=str(error))
+    except LLMError as error:
+        headers = {"Retry-After": str(error.retry_after)} if error.retry_after else None
+        raise HTTPException(status_code=error.status_code, detail=str(error), headers=headers)

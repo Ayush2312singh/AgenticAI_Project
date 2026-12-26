@@ -6,6 +6,8 @@ import re
 
 import pytest
 
+from backend.llm import groq_client
+from backend.llm.groq_client import LLMResult
 from backend.retrieval import embeddings
 from backend.retrieval.keyword_search import split_identifier
 
@@ -39,3 +41,25 @@ def fake_embedder(monkeypatch):
     embedder = FakeEmbedder()
     monkeypatch.setattr(embeddings, "get_embedder", lambda: embedder)
     return embedder
+
+
+class FakeLLM:
+    """Stands in for Groq. Tests can change .reply or set .error, and read what was sent in .calls."""
+
+    def __init__(self):
+        self.reply = "The answer is in [1]."
+        self.error = None
+        self.calls = []
+
+    def complete(self, system, user, *, max_tokens=1200):
+        self.calls.append({"system": system, "user": user, "max_tokens": max_tokens})
+        if self.error:
+            raise self.error
+        return LLMResult(self.reply, "fake-llm", 120, 15)
+
+
+@pytest.fixture(autouse=True)
+def fake_llm(monkeypatch):
+    llm = FakeLLM()
+    monkeypatch.setattr(groq_client, "get_llm", lambda: llm)
+    return llm
