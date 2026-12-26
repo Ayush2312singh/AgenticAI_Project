@@ -1,0 +1,21 @@
+# Our own Ruff settings. They are used instead of any settings found inside an uploaded repository.
+target-version = "py314"
+
+[lint]
+# E9 = syntax errors, F = real mistakes (undefined names...), B = likely bugs,
+# S = security patterns, PLE = errors found by pylint's checks.
+select = ["E9", "F", "B", "S", "PLE"]
+ignore = [
+    "S101",  # "assert" is normal in tests and common elsewhere
+    "S311",  # random is fine unless used for secrets
+    "S603", "S607", "S404",  # these flag every use of subprocess, too noisy
+    "B008",  # function calls in defaults: standard FastAPI style
+    "B904", "B028", "B007", "B009", "B010",  # style-level advice, not bugs
+]
+
+[lint.per-file-ignores]
+"**/tests/**" = ["S", "B"]
+"**/test_*.py" = ["S", "B"]
+"**/*_test.py" = ["S", "B"]
+"**/conftest.py" = ["S", "B"]
+"**/__init__.py" = ["F401"]  # re-exporting names is the normal use of __init__.py

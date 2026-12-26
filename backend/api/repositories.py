@@ -11,6 +11,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, StringConstraints
 
+from backend.analysis import ruff_runner
 from backend.code_intelligence.indexer import index_repository
 from backend.database import db
 from backend.llm.groq_client import LLMError
@@ -244,3 +245,49 @@ def ask_repository(repo_id: str, request: AskRequest):
     except LLMError as error:
         headers = {"Retry-After": str(error.retry_after)} if error.retry_after else None
         raise HTTPException(status_code=error.status_code, detail=str(error), headers=headers)
+
+
+@router.post("/{repo_id}/analysis")
+def analyse_repository(repo_id: str):
+    """Check the Python code with Ruff and save what it finds. The code is only read, never run or changed."""
+    _require_repository(repo_id)
+    repo_dir = DATA_DIR / "repos" / repo_id
+    if not repo_dir.is_dir():
+        raise HTTPException(status_code=410, detail="The files of this repository are no longer on disk")
+    try:
+        findings, total = ruff_runner.run_ruff(find_repo_root(repo_dir))
+    except ruff_runner.AnalysisError as error:
+        raise HTTPException(status_code=500, detail=str(error))
+    db.replace_findings(_db_path(), repo_id, "ruff", findings)
+
+    python_files = sum(1 for f in db.list_files(_db_path(), repo_id, "Python"))
+    note = "No findings does not mean no bugs: this is a quick check for common mistakes, not a proof."
+    if python_files == 0:
+        note = "This repository has no Python files, so nothing was checked."
+    return {
+        "tool": "ruff",
+        "ruff_version": ruff_runner.ruff_version(),
+        "python_files": python_files,
+        "summary": db.findings_summary(_db_path(), repo_id),
+        "truncated": total > len(findings),
+        "findings_before_cap": total,
+        "note": note,
+    }
+
+
+@router.get("/{repo_id}/findings")
+def list_repository_findings(
+    repo_id: str,
+    severity: Literal["high", "medium", "low"] | None = None,
+    category: Literal["bug-risk", "security", "hygiene"] | None = None,
+    rule: str | None = None,
+    file: str | None = None,
+    limit: int = Query(100, ge=1, le=1000),
+):
+    """Problems found by analysis tools. evidence_level says how sure we are: "tool_warning" is a
+    tool's opinion. Nothing here is a confirmed bug until a test has failed."""
+    _require_repository(repo_id)
+    return {
+        "summary": db.findings_summary(_db_path(), repo_id),
+        "findings": db.list_findings(_db_path(), repo_id, severity, category, rule, file, None, limit),
+    }

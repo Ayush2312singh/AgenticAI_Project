@@ -8,3 +8,4 @@ tree-sitter-python==0.25.0
 chromadb==1.5.9
 sentence-transformers==6.3.0
 python-dotenv==1.2.4
+ruff==0.17.8

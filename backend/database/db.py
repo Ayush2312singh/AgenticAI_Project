@@ -70,6 +70,21 @@ CREATE TABLE IF NOT EXISTS embedding_jobs (
     error TEXT,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS findings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+    tool TEXT NOT NULL,
+    rule_id TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    category TEXT NOT NULL,
+    evidence_level TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    start_line INTEGER NOT NULL,
+    end_line INTEGER NOT NULL,
+    message TEXT NOT NULL,
+    snippet TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_findings_repo ON findings(repo_id);
 -- Full-text search. Its rowid is the id of the matching row in "chunks".
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
     name, path, content, parts, tokenize = 'porter unicode61'
@@ -299,3 +314,66 @@ def get_chunks_by_ids(db_path: Path, repo_id: str, ids: list[int]) -> dict[int, 
             [repo_id, *ids],
         ).fetchall()
     return {row["chunk_id"]: dict(row) for row in rows}
+
+
+SEVERITY_SORT = "CASE severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END"
+
+
+def replace_findings(db_path: Path, repo_id: str, tool: str, findings: list) -> None:
+    """Save the findings of one tool, replacing that tool's earlier findings for this repository."""
+    with closing(connect(db_path)) as connection, connection:
+        connection.execute("DELETE FROM findings WHERE repo_id = ? AND tool = ?", (repo_id, tool))
+        connection.executemany(
+            "INSERT INTO findings (repo_id, tool, rule_id, severity, category, evidence_level, file_path, "
+            "start_line, end_line, message, snippet) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (repo_id, f.tool, f.rule_id, f.severity, f.category, f.evidence_level, f.file_path,
+                 f.start_line, f.end_line, f.message, f.snippet)
+                for f in findings
+            ],
+        )
+
+
+def list_findings(
+    db_path: Path,
+    repo_id: str,
+    severity: str | None = None,
+    category: str | None = None,
+    rule: str | None = None,
+    file: str | None = None,
+    tool: str | None = None,
+    limit: int = 100,
+) -> list[dict]:
+    query = (
+        "SELECT tool, rule_id, severity, category, evidence_level, file_path, start_line, end_line, message, snippet "
+        "FROM findings WHERE repo_id = ?"
+    )
+    parameters: list = [repo_id]
+    for column, value in (("severity", severity), ("category", category), ("rule_id", rule), ("file_path", file), ("tool", tool)):
+        if value:
+            query += f" AND {column} = ?"  # the column names above are fixed by us; values are parameters
+            parameters.append(value)
+    query += f" ORDER BY {SEVERITY_SORT}, file_path, start_line LIMIT ?"
+    parameters.append(limit)
+    with closing(connect(db_path)) as connection:
+        return [dict(row) for row in connection.execute(query, parameters).fetchall()]
+
+
+def findings_summary(db_path: Path, repo_id: str) -> dict:
+    with closing(connect(db_path)) as connection:
+        by_severity = {
+            row["severity"]: row["n"]
+            for row in connection.execute(
+                f"SELECT severity, COUNT(*) AS n FROM findings WHERE repo_id = ? GROUP BY severity ORDER BY {SEVERITY_SORT}",
+                (repo_id,),
+            )
+        }
+        by_rule = [
+            dict(row)
+            for row in connection.execute(
+                "SELECT rule_id, severity, COUNT(*) AS count FROM findings WHERE repo_id = ? "
+                f"GROUP BY rule_id, severity ORDER BY count DESC, {SEVERITY_SORT}, rule_id LIMIT 10",
+                (repo_id,),
+            )
+        ]
+    return {"total": sum(by_severity.values()), "by_severity": by_severity, "top_rules": by_rule}
