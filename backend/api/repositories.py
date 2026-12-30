@@ -12,6 +12,8 @@ from typing import Annotated
 from pydantic import BaseModel, StringConstraints
 
 from backend.analysis import ruff_runner
+from backend.sandbox import runner as sandbox_runner
+from backend.sandbox.runner import SandboxUnavailable, validate_test_path
 from backend.code_intelligence.indexer import index_repository
 from backend.database import db
 from backend.llm.groq_client import LLMError
@@ -291,3 +293,59 @@ def list_repository_findings(
         "summary": db.findings_summary(_db_path(), repo_id),
         "findings": db.list_findings(_db_path(), repo_id, severity, category, rule, file, None, limit),
     }
+
+
+class RunTestsRequest(BaseModel):
+    test_path: str | None = None  # run one test file/node instead of the whole suite
+
+
+@router.post("/{repo_id}/tests")
+def run_repository_tests(repo_id: str, request: RunTestsRequest = RunTestsRequest()):
+    """Run the repository's OWN pytest suite, inside an isolated Docker container with no
+    network access. This actually executes the uploaded code; nothing here changes the
+    repository itself (the container's copy of it is read-only)."""
+    _require_repository(repo_id)
+    try:
+        validate_test_path(request.test_path)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+    repo_dir = DATA_DIR / "repos" / repo_id
+    if not repo_dir.is_dir():
+        raise HTTPException(status_code=410, detail="The files of this repository are no longer on disk")
+    try:
+        result = sandbox_runner.run_tests(find_repo_root(repo_dir), request.test_path)
+    except SandboxUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error))
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+    run_id = db.save_test_run(_db_path(), repo_id, result)
+    return {"run_id": run_id, **vars(result)}
+
+
+@router.get("/{repo_id}/tests/{run_id}")
+def get_repository_test_run(repo_id: str, run_id: int):
+    _require_repository(repo_id)
+    run = db.get_test_run(_db_path(), repo_id, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Test run not found")
+    return run
+
+
+@router.get("/{repo_id}/tests")
+def list_repository_test_runs(repo_id: str, limit: int = Query(20, ge=1, le=100)):
+    _require_repository(repo_id)
+    return {"runs": db.list_test_runs(_db_path(), repo_id, limit)}
+
+
+@router.post("/{repo_id}/findings/{finding_id}/confirm")
+def confirm_finding(repo_id: str, finding_id: int, run_id: int, confirmed: bool):
+    """Link a finding to a test run that settles it: confirmed=true means a test failed and
+    proved the bug is real; confirmed=false means the tests passed, which weighs against it.
+    Nothing here re-runs anything; call POST /tests first, then use its run_id here."""
+    _require_repository(repo_id)
+    run = db.get_test_run(_db_path(), repo_id, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Test run not found")
+    if not db.mark_finding_confirmed(_db_path(), repo_id, finding_id, run_id, confirmed):
+        raise HTTPException(status_code=404, detail="Finding not found")
+    return db.get_finding(_db_path(), repo_id, finding_id)

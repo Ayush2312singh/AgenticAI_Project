@@ -85,6 +85,31 @@ CREATE TABLE IF NOT EXISTS findings (
     snippet TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_findings_repo ON findings(repo_id);
+CREATE TABLE IF NOT EXISTS test_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+    status TEXT NOT NULL,
+    exit_code INTEGER,
+    passed INTEGER NOT NULL,
+    failed INTEGER NOT NULL,
+    errors INTEGER NOT NULL,
+    skipped INTEGER NOT NULL,
+    detail TEXT NOT NULL,
+    stdout_tail TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS test_outcomes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER NOT NULL REFERENCES test_runs(id) ON DELETE CASCADE,
+    node_id TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    message TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_test_outcomes_run ON test_outcomes(run_id);
+CREATE TABLE IF NOT EXISTS finding_confirmations (
+    finding_id INTEGER PRIMARY KEY REFERENCES findings(id) ON DELETE CASCADE,
+    run_id INTEGER NOT NULL REFERENCES test_runs(id) ON DELETE CASCADE
+);
 -- Full-text search. Its rowid is the id of the matching row in "chunks".
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
     name, path, content, parts, tokenize = 'porter unicode61'
@@ -345,8 +370,8 @@ def list_findings(
     limit: int = 100,
 ) -> list[dict]:
     query = (
-        "SELECT tool, rule_id, severity, category, evidence_level, file_path, start_line, end_line, message, snippet "
-        "FROM findings WHERE repo_id = ?"
+        "SELECT id AS finding_id, tool, rule_id, severity, category, evidence_level, file_path, start_line, "
+        "end_line, message, snippet FROM findings WHERE repo_id = ?"
     )
     parameters: list = [repo_id]
     for column, value in (("severity", severity), ("category", category), ("rule_id", rule), ("file_path", file), ("tool", tool)):
@@ -377,3 +402,73 @@ def findings_summary(db_path: Path, repo_id: str) -> dict:
             )
         ]
     return {"total": sum(by_severity.values()), "by_severity": by_severity, "top_rules": by_rule}
+
+
+def save_test_run(db_path: Path, repo_id: str, result) -> int:
+    """Save a sandbox test run (a SandboxResult). Returns the new run's id."""
+    created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with closing(connect(db_path)) as connection, connection:
+        cursor = connection.execute(
+            "INSERT INTO test_runs (repo_id, status, exit_code, passed, failed, errors, skipped, detail, "
+            "stdout_tail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (repo_id, result.status, result.exit_code, result.passed, result.failed, result.errors,
+             result.skipped, result.detail, result.stdout_tail, created_at),
+        )
+        run_id = cursor.lastrowid
+        connection.executemany(
+            "INSERT INTO test_outcomes (run_id, node_id, outcome, message) VALUES (?, ?, ?, ?)",
+            [(run_id, t.node_id, t.outcome, t.message) for t in result.tests],
+        )
+    return run_id
+
+
+def get_test_run(db_path: Path, repo_id: str, run_id: int) -> dict | None:
+    with closing(connect(db_path)) as connection:
+        row = connection.execute(
+            "SELECT id AS run_id, status, exit_code, passed, failed, errors, skipped, detail, stdout_tail, created_at "
+            "FROM test_runs WHERE id = ? AND repo_id = ?",
+            (run_id, repo_id),
+        ).fetchone()
+        if row is None:
+            return None
+        outcomes = connection.execute(
+            "SELECT node_id, outcome, message FROM test_outcomes WHERE run_id = ? ORDER BY id", (run_id,)
+        ).fetchall()
+    return {**dict(row), "tests": [dict(o) for o in outcomes]}
+
+
+def list_test_runs(db_path: Path, repo_id: str, limit: int = 20) -> list[dict]:
+    with closing(connect(db_path)) as connection:
+        rows = connection.execute(
+            "SELECT id AS run_id, status, exit_code, passed, failed, errors, skipped, created_at "
+            "FROM test_runs WHERE repo_id = ? ORDER BY id DESC LIMIT ?",
+            (repo_id, limit),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def mark_finding_confirmed(db_path: Path, repo_id: str, finding_id: int, run_id: int, confirmed: bool) -> bool:
+    """Record that a test run confirmed (the bug is real) or refuted (the tests passed anyway)
+    one specific finding. Returns False if the finding does not belong to this repository."""
+    with closing(connect(db_path)) as connection, connection:
+        row = connection.execute("SELECT id FROM findings WHERE id = ? AND repo_id = ?", (finding_id, repo_id)).fetchone()
+        if row is None:
+            return False
+        connection.execute(
+            "UPDATE findings SET evidence_level = ? WHERE id = ?",
+            ("confirmed" if confirmed else "refuted", finding_id),
+        )
+        connection.execute(
+            "INSERT OR REPLACE INTO finding_confirmations (finding_id, run_id) VALUES (?, ?)", (finding_id, run_id)
+        )
+    return True
+
+
+def get_finding(db_path: Path, repo_id: str, finding_id: int) -> dict | None:
+    with closing(connect(db_path)) as connection:
+        row = connection.execute(
+            "SELECT id AS finding_id, tool, rule_id, severity, category, evidence_level, file_path, "
+            "start_line, end_line, message, snippet FROM findings WHERE id = ? AND repo_id = ?",
+            (finding_id, repo_id),
+        ).fetchone()
+    return dict(row) if row else None
